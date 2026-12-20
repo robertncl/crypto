@@ -27,7 +27,7 @@ RUN npm run build   # emits /web/dist (tsc --noEmit && vite build)
 # Stage 2 — build the binary #
 ##############################
 FROM cgr.dev/chainguard/go:latest-dev@sha256:4cddd14c56499968f74ba6156a3c1120dbd6a5e2d8b14fe539a36e3f79b71bf3 AS build
-# go1.27.3 (via GOTOOLCHAIN=auto from go.mod) — fixes GO-2026-6809 (crypto/x509) found in 1.27.2
+# go1.27.5 (via GOTOOLCHAIN=auto from go.mod) — fixes GO-2026-7052 / CVE-2026-97044 (net/http) found in 1.27.4
 USER root
 WORKDIR /src
 # Honor the toolchain pinned in go.mod even if the base ships a different Go.
