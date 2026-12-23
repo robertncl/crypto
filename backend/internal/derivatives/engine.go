@@ -372,16 +372,35 @@ func (e *Engine) settle(ro *restingOrder, pos *models.Position, price, qty, feeR
 	notional := price.Mul(qty)
 	fee := notional.Mul(feeRate)
 	ref := ro.id
-	ps := []store.Posting{
-		{UserID: ro.userID, Asset: settle, DeltaAvailable: fee.Neg(), Reason: "perp_fee", Ref: ref},
-		{UserID: store.ExchangeUserID, Asset: settle, DeltaAvailable: fee, Reason: "perp_fee", Ref: ref},
-	}
 
+	// A limit order keeps margin reserved for the part that stays unfilled; only
+	// the rest of its lock is available to this fill.
+	hold := ro.reserveAfter(qty)
+	ro.lockedMargin = ro.lockedMargin.Sub(hold)
+
+	var ps []store.Posting
 	if pos.Side == models.Flat || sameDir(ro.side, pos.Side) {
 		ps = append(ps, e.openOrIncrease(ro, pos, price, qty, notional)...)
 	} else {
 		ps = append(ps, e.closeOrFlip(ro, pos, price, qty)...)
 	}
+
+	// Whatever this fill did not need (it closed a position, or the position runs
+	// at a higher leverage than the order) goes back to the user now. A filled
+	// maker leaves the book, so nothing would release it later. Market orders
+	// keep theirs for the next level; place() releases what is left.
+	if !ro.isMarket() {
+		if ro.lockedMargin.Sign() > 0 {
+			ps = append(ps, store.Posting{UserID: ro.userID, Asset: settle, DeltaAvailable: ro.lockedMargin, DeltaLocked: ro.lockedMargin.Neg(), Reason: "perp_order_unlock", Ref: ref})
+		}
+		ro.lockedMargin = hold
+	}
+	// Postings are checked in order, so the fee comes last: it may be paid from
+	// the margin this fill just freed.
+	ps = append(ps,
+		store.Posting{UserID: ro.userID, Asset: settle, DeltaAvailable: fee.Neg(), Reason: "perp_fee", Ref: ref},
+		store.Posting{UserID: store.ExchangeUserID, Asset: settle, DeltaAvailable: fee, Reason: "perp_fee", Ref: ref},
+	)
 
 	// Update the order's running fill + average price.
 	newFilled := ro.mo.Filled.Add(qty)
@@ -462,8 +481,8 @@ func (e *Engine) closeOrFlip(ro *restingOrder, pos *models.Position, price, qty 
 }
 
 // reconcileLock attributes `need` margin to a position: it consumes the order's
-// pre-locked margin, topping up from available if short or leaving the surplus
-// locked (refunded when the order finishes).
+// pre-locked margin, topping up from available if short. settle() refunds any
+// surplus.
 func (e *Engine) reconcileLock(ro *restingOrder, need num.Dec) []store.Posting {
 	if ro.lockedMargin.Gte(need) {
 		ro.lockedMargin = ro.lockedMargin.Sub(need)
