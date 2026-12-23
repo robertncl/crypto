@@ -296,14 +296,22 @@ func interestFor(principal, apr num.Dec, from, to int64) num.Dec {
 }
 
 func (s *Service) publishBalances(userID int64) {
+	topic := "balances:" + strconv.FormatInt(userID, 10)
+	if !s.hub.HasSubscribers(topic) {
+		return
+	}
 	bals, err := s.st.ListBalances(userID)
 	if err != nil {
 		return
 	}
-	s.hub.Publish("balances:"+strconv.FormatInt(userID, 10), bals)
+	s.hub.Publish(topic, bals)
 }
 
 func (s *Service) publishPositions(userID int64) {
+	topic := "earnPositions:" + strconv.FormatInt(userID, 10)
+	if !s.hub.HasSubscribers(topic) {
+		return
+	}
 	positions, err := s.st.ListEarnPositions(userID, false)
 	if err != nil {
 		return
@@ -311,5 +319,5 @@ func (s *Service) publishPositions(userID int64) {
 	if positions == nil {
 		positions = []models.EarnPosition{}
 	}
-	s.hub.Publish("earnPositions:"+strconv.FormatInt(userID, 10), positions)
+	s.hub.Publish(topic, positions)
 }
