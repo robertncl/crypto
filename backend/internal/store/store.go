@@ -29,6 +29,22 @@ var (
 	ErrNotActive = errors.New("row is not active")
 )
 
+// InsufficientFundsError is the ErrInsufficientFunds returned by postings. It
+// names the account that fell short, so a caller settling between two users can
+// tell which of them could not pay.
+type InsufficientFundsError struct {
+	UserID            int64
+	Asset             string
+	Available, Locked num.Dec // what the balance would have become
+}
+
+func (e *InsufficientFundsError) Error() string {
+	return fmt.Sprintf("%v: user=%d asset=%s available=%s locked=%s",
+		ErrInsufficientFunds, e.UserID, e.Asset, e.Available, e.Locked)
+}
+
+func (e *InsufficientFundsError) Unwrap() error { return ErrInsufficientFunds }
+
 type Store struct {
 	db *sql.DB
 }
@@ -250,8 +266,8 @@ func applyPostingsTx(tx *sql.Tx, txnID string, createdAt int64, postings []Posti
 			return err
 		}
 		if av < 0 || lk < 0 {
-			return fmt.Errorf("%w: user=%d asset=%s available=%d locked=%d",
-				ErrInsufficientFunds, p.UserID, p.Asset, av, lk)
+			return &InsufficientFundsError{UserID: p.UserID, Asset: p.Asset,
+				Available: num.FromRaw(av), Locked: num.FromRaw(lk)}
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO ledger_entries(txn_id,user_id,asset,delta_available,delta_locked,reason,ref,created_at)
