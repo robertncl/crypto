@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -165,6 +166,7 @@ func (s *Server) mountStatic(r chi.Router) {
 		return
 	}
 	files := http.FileServerFS(root.FS())
+	gzipped := gzipAssets(root.FS())
 	serve := func(w http.ResponseWriter, req *http.Request) {
 		// Rooted clean, then relative: "/a/../../b" -> "b", "/" -> ".".
 		name := strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/")
@@ -175,6 +177,14 @@ func (s *Server) mountStatic(r chi.Router) {
 				// so a new deploy's asset references are picked up immediately.
 				if strings.HasPrefix(name, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					if body, ok := gzipped[name]; ok {
+						w.Header().Add("Vary", "Accept-Encoding") // CORS already varies on Origin
+						if acceptsGzip(req) {
+							w.Header().Set("Content-Encoding", "gzip")
+							http.ServeContent(w, req, name, info.ModTime(), bytes.NewReader(body))
+							return
+						}
+					}
 				} else {
 					w.Header().Set("Cache-Control", "no-cache")
 				}
