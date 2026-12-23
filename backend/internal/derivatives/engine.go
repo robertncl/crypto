@@ -776,16 +776,22 @@ func (e *Engine) publishBalances(affected map[int64]bool) {
 		if uid < 0 {
 			continue
 		}
+		topic := "balances:" + strconv.FormatInt(uid, 10)
+		if !e.hub.HasSubscribers(topic) {
+			continue
+		}
 		bals, err := e.st.ListBalances(uid)
 		if err != nil {
 			continue
 		}
-		e.hub.Publish("balances:"+strconv.FormatInt(uid, 10), bals)
+		e.hub.Publish(topic, bals)
 	}
 }
 
 func (e *Engine) publishDepth() {
-	e.hub.Publish("depth:"+e.mkt.Symbol, e.book.snapshot(e.mkt.Symbol, depthLevels))
+	if topic := "depth:" + e.mkt.Symbol; e.hub.HasSubscribers(topic) {
+		e.hub.Publish(topic, e.book.snapshot(e.mkt.Symbol, depthLevels))
+	}
 	e.md.SetBook(e.mkt.Symbol, e.book.bestBid(), e.book.bestAsk())
 }
 

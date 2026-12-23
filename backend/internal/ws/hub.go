@@ -58,10 +58,23 @@ func (h *Hub) remove(c *Client) {
 	}
 }
 
+// HasSubscribers reports whether anyone is listening to topic. Producers whose
+// payload is expensive to build (a balance query, a depth snapshot) check it
+// first. A client that subscribes just after the check misses one update, the
+// same as if it had subscribed just after the publish.
+func (h *Hub) HasSubscribers(topic string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.topics[topic]) > 0
+}
+
 // Publish encodes data once and delivers it to every client subscribed to topic.
 // Slow clients whose buffers are full are skipped (their connection will be
 // reaped by the write pump), so a stalled consumer can never block producers.
 func (h *Hub) Publish(topic string, data any) {
+	if !h.HasSubscribers(topic) {
+		return // don't encode a message nobody will receive
+	}
 	payload, err := json.Marshal(Envelope{Channel: topic, Data: data})
 	if err != nil {
 		return
