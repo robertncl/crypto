@@ -10,6 +10,13 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    INTEGER NOT NULL
 );
 
+-- Sessions ended by logout before their token expired. key is a hash, so this
+-- table never holds a usable token.
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+    key        TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS assets (
     symbol        TEXT PRIMARY KEY,
     name          TEXT NOT NULL,

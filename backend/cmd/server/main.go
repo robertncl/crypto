@@ -91,6 +91,9 @@ func main() {
 		log.Printf("resumed %d unfinished wallet transactions", n)
 	}
 	authMgr := auth.NewManager(cfg.JWTSecret, cfg.JWTTTLHours)
+	if err := authMgr.UseRevocations(st); err != nil {
+		log.Fatalf("load revoked sessions: %v", err)
+	}
 
 	if cfg.EnableBot {
 		b := bot.New(st, mgr, markets, perpMgr, perpMarkets)

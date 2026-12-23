@@ -18,10 +18,13 @@ type Envelope struct {
 type Hub struct {
 	mu     sync.RWMutex
 	topics map[string]map[*Client]struct{} // topic -> set of clients
+	// sessions holds the open connections of each logged-in session, so a logout
+	// can close them.
+	sessions map[string]map[*Client]struct{}
 }
 
 func NewHub() *Hub {
-	return &Hub{topics: map[string]map[*Client]struct{}{}}
+	return &Hub{topics: map[string]map[*Client]struct{}{}, sessions: map[string]map[*Client]struct{}{}}
 }
 
 func (h *Hub) subscribe(c *Client, topic string) {
@@ -46,10 +49,40 @@ func (h *Hub) unsubscribe(c *Client, topic string) {
 	}
 }
 
+// register records an authenticated connection under its session.
+func (h *Hub) register(c *Client) {
+	if c.session.Key == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.sessions[c.session.Key]
+	if set == nil {
+		set = map[*Client]struct{}{}
+		h.sessions[c.session.Key] = set
+	}
+	set[c] = struct{}{}
+}
+
+// CloseSession ends every connection opened with the given session.
+func (h *Hub) CloseSession(key string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.sessions[key] {
+		c.end()
+	}
+}
+
 // remove drops a client from every topic (called on disconnect).
 func (h *Hub) remove(c *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if set := h.sessions[c.session.Key]; set != nil {
+		delete(set, c)
+		if len(set) == 0 {
+			delete(h.sessions, c.session.Key)
+		}
+	}
 	for topic, set := range h.topics {
 		delete(set, c)
 		if len(set) == 0 {

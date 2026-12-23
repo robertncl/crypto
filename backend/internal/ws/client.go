@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -37,10 +38,23 @@ type Client struct {
 	conn   *websocket.Conn
 	send   chan []byte
 	userID int64 // 0 if unauthenticated
-	// expires is when the token that opened the connection stops being valid
-	// (zero for anonymous connections, which never expire).
-	expires time.Time
+
+	session Session
+	ended   chan struct{} // closed when the session is over
+	endOnce sync.Once
 }
+
+// Session is the login a connection was opened with. The zero value is an
+// anonymous connection.
+type Session struct {
+	UserID  int64
+	Key     string            // identifies the session to Hub.CloseSession
+	Expires time.Time         // when its token stops being valid
+	Revoked func(string) bool // reports whether the session with this key was ended
+}
+
+// end asks the write pump to close the connection because its session is over.
+func (c *Client) end() { c.endOnce.Do(func() { close(c.ended) }) }
 
 // clientMsg is an inbound control message.
 type clientMsg struct {
@@ -49,11 +63,19 @@ type clientMsg struct {
 }
 
 // Serve registers a new client and runs its read/write pumps until disconnect.
-// An authenticated connection is closed at expires: the token is only checked
-// during the handshake, so otherwise an open socket would keep receiving the
-// user's private streams long after the REST API stopped accepting the token.
-func Serve(hub *Hub, conn *websocket.Conn, userID int64, expires time.Time) {
-	c := &Client{hub: hub, conn: conn, send: make(chan []byte, sendBuffer), userID: userID, expires: expires}
+// An authenticated connection is closed when its token expires or its session is
+// revoked: the token is only checked during the handshake, so otherwise an open
+// socket would keep receiving the user's private streams long after the REST API
+// stopped accepting the token.
+func Serve(hub *Hub, conn *websocket.Conn, session Session) {
+	c := &Client{hub: hub, conn: conn, send: make(chan []byte, sendBuffer), userID: session.UserID,
+		session: session, ended: make(chan struct{})}
+	hub.register(c)
+	// A logout between the handshake's token check and register found nothing to
+	// close, so check again now that CloseSession can see this connection.
+	if session.Revoked != nil && session.Revoked(session.Key) {
+		c.end()
+	}
 	go c.writePump()
 	c.readPump()
 }
@@ -130,17 +152,23 @@ func (c *Client) writePump() {
 		_ = c.conn.Close()
 	}()
 	var expired <-chan time.Time // nil (never fires) for anonymous connections
-	if !c.expires.IsZero() {
-		t := time.NewTimer(time.Until(c.expires))
+	if !c.session.Expires.IsZero() {
+		t := time.NewTimer(time.Until(c.session.Expires))
 		defer t.Stop()
 		expired = t.C
+	}
+	closeSession := func(reason string) {
+		_ = c.conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason),
+			time.Now().Add(writeWait))
 	}
 	for {
 		select {
 		case <-expired:
-			_ = c.conn.WriteControl(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session expired"),
-				time.Now().Add(writeWait))
+			closeSession("session expired")
+			return
+		case <-c.ended:
+			closeSession("logged out")
 			return
 		case msg, ok := <-c.send:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))

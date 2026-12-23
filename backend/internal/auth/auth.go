@@ -9,6 +9,7 @@ import (
 	"cryptoex/internal/models"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -59,12 +60,14 @@ type Claims struct {
 
 // Manager issues and verifies tokens with a shared HMAC secret.
 type Manager struct {
-	secret []byte
-	ttl    time.Duration
+	secret  []byte
+	ttl     time.Duration
+	revoked revocations
 }
 
 func NewManager(secret string, ttlHours int) *Manager {
-	return &Manager{secret: []byte(secret), ttl: time.Duration(ttlHours) * time.Hour}
+	return &Manager{secret: []byte(secret), ttl: time.Duration(ttlHours) * time.Hour,
+		revoked: revocations{byKey: map[string]int64{}}}
 }
 
 // Issue creates a signed token for the given user.
@@ -73,6 +76,7 @@ func (m *Manager) Issue(userID int64, role string) (string, error) {
 	claims := Claims{
 		Role: role,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.NewString(), // keeps two logins in one second distinct
 			Subject:   strconv.FormatInt(userID, 10),
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(m.ttl)),
@@ -81,7 +85,7 @@ func (m *Manager) Issue(userID int64, role string) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
 }
 
-// Parse validates a token's signature and expiry and returns the user id and role.
+// Parse validates a token's signature and expiry, checks it was not revoked, and returns the user id and role.
 // Only HS256 (the algorithm Issue uses) is accepted, and a token without an
 // expiry is rejected rather than treated as never-expiring.
 func (m *Manager) Parse(tokenStr string) (userID int64, role string, err error) {
@@ -112,6 +116,9 @@ func (m *Manager) ParseWithExpiry(tokenStr string) (userID int64, role string, e
 	// WebSocket alike — also invalidates any bot token issued before bot login
 	// was disabled (older builds used a guessable bot password).
 	if claims.Role == models.RoleBot {
+		return 0, "", time.Time{}, ErrInvalidToken
+	}
+	if m.Revoked(SessionKey(tokenStr)) {
 		return 0, "", time.Time{}, ErrInvalidToken
 	}
 	return id, claims.Role, claims.ExpiresAt.Time, nil

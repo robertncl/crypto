@@ -42,6 +42,7 @@ export const api = {
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify({ email, password }) }),
   login: (email: string, password: string) =>
     request<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  logout: () => request<null>("/auth/logout", { method: "POST", keepalive: true }),
   me: () => request<User>("/me"),
   verifyKyc: () => request<User>("/kyc/verify", { method: "POST" }),
 

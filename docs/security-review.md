@@ -73,7 +73,8 @@ simulated-deposit behavior, but most must be fixed before any real deployment.
 | F3 | 🟡 Partial | Password policy is now 8–72 bytes (72 is bcrypt's limit; longer input used to 500). MFA and real KYC remain open. |
 | F9 | 🟡 Partial | WS `CheckOrigin` now admits only same-origin and configured SPA origins; REST no longer accepts `?token=`. The WS handshake still carries the JWT in its URL (a single-use ticket is still open). |
 | F11 | ✅ Fixed | `num.Dec` arithmetic saturates instead of wrapping, and order sizing rejects overflow (see F14). |
-| F7, F10, F12 | ⬜ Open | Product decisions (session revocation, registration enumeration, SIEM logging). |
+| F7 | 🟡 Partial | `POST /api/auth/logout` revokes the session: its token is refused by REST and WebSocket, and its open sockets are closed, across restarts. Tokens still last 72h if the user does not log out; short-lived tokens with refresh, and "log out everywhere", remain open. |
+| F10, F12 | ⬜ Open | Product decisions (registration enumeration, SIEM logging). |
 
 ### Hardening pass 2 (2026-10)
 
