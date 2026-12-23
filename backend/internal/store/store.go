@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"cryptoex/internal/models"
 	"cryptoex/internal/num"
@@ -431,16 +432,23 @@ func (s *Store) ListTradesByMarket(market string, limit int) ([]models.Trade, er
 
 // ListTradesByUser returns trades where the user was buyer or seller.
 func (s *Store) ListTradesByUser(userID int64, market string, limit int) ([]models.Trade, error) {
-	q := `SELECT id,market,price,quantity,quote_qty,taker_side,buy_order_id,sell_order_id,buy_user_id,sell_user_id,created_at
-	      FROM trades WHERE (buy_user_id=? OR sell_user_id=?)`
-	args := []any{userID, userID}
+	const cols = `SELECT id,market,price,quantity,quote_qty,taker_side,buy_order_id,sell_order_id,buy_user_id,sell_user_id,created_at FROM trades`
+	filter, args := "", []any{userID}
 	if market != "" {
-		q += ` AND market=?`
+		filter = ` AND market=?`
 		args = append(args, market)
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.Query(q, args...)
+	// Take the newest `limit` rows from each side separately, then merge. Each
+	// half walks its own index and stops early; a single `buyer OR seller` query
+	// has to collect and sort every trade the user ever made. UNION (not UNION
+	// ALL) keeps a trade with the same user on both sides from appearing twice.
+	q := `SELECT * FROM (` + cols + ` WHERE buy_user_id=?` + filter + ` ORDER BY id DESC LIMIT ?)
+	      UNION
+	      SELECT * FROM (` + cols + ` WHERE sell_user_id=?` + filter + ` ORDER BY id DESC LIMIT ?)
+	      ORDER BY id DESC LIMIT ?`
+	all := append(append(append([]any{}, args...), args...), limit)
+	rows, err := s.db.Query(q, all...)
 	if err != nil {
 		return nil, err
 	}
@@ -466,22 +474,22 @@ func scanTrades(rows *sql.Rows) ([]models.Trade, error) {
 // Candle aggregates trades into OHLCV buckets of intervalSec seconds, returning
 // up to limit most-recent buckets in ascending time order.
 func (s *Store) Candles(market string, intervalSec int64, limit int) ([]models.Candle, error) {
-	// Group trades by floor(created_at/interval)*interval. SQLite has no cheap
-	// window frame for first/last-by-time, so instead of a bucketed query we
-	// fetch every trade for the market and fold buckets in Go, then keep only
-	// the most recent `limit` buckets.
+	if limit <= 0 {
+		return []models.Candle{}, nil
+	}
+	// Walk trades newest first, folding them into buckets of
+	// floor(created_at/interval)*interval, and stop as soon as `limit` buckets
+	// are complete. The cost follows the time span asked for, not the whole
+	// history of the market.
 	rows, err := s.db.Query(
-		`SELECT price,quantity,created_at FROM trades WHERE market=? ORDER BY id ASC`, market)
+		`SELECT price,quantity,created_at FROM trades WHERE market=? ORDER BY id DESC`, market)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	type bucket struct {
-		open, high, low, close, volume num.Dec
-	}
-	byBucketTime := map[int64]*bucket{}
-	var bucketTimesInOrder []int64
+	out := []models.Candle{} // newest first until reversed below
+	index := map[int64]int{} // bucket time -> position in out
 	for rows.Next() {
 		var p, q, ts int64
 		if err := rows.Scan(&p, &q, &ts); err != nil {
@@ -489,28 +497,25 @@ func (s *Store) Candles(market string, intervalSec int64, limit int) ([]models.C
 		}
 		price, qty := num.FromRaw(p), num.FromRaw(q)
 		bt := (ts / intervalSec) * intervalSec
-		b := byBucketTime[bt]
-		if b == nil {
-			b = &bucket{open: price, high: price, low: price, close: price}
-			byBucketTime[bt] = b
-			bucketTimesInOrder = append(bucketTimesInOrder, bt)
+		i, seen := index[bt]
+		if !seen {
+			if len(out) == limit {
+				break
+			}
+			i = len(out)
+			index[bt] = i
+			out = append(out, models.Candle{Time: bt, High: price, Low: price, Close: price})
 		}
-		b.high = num.Max(b.high, price)
-		b.low = num.Min(b.low, price)
-		b.close = price
-		b.volume = b.volume.Add(qty)
+		c := &out[i]
+		c.High = num.Max(c.High, price)
+		c.Low = num.Min(c.Low, price)
+		c.Open = price // the oldest trade in the bucket is seen last
+		c.Volume = c.Volume.Add(qty)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := make([]models.Candle, 0, len(bucketTimesInOrder))
-	for _, bt := range bucketTimesInOrder {
-		b := byBucketTime[bt]
-		out = append(out, models.Candle{Time: bt, Open: b.open, High: b.high, Low: b.low, Close: b.close, Volume: b.volume})
-	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
+	slices.Reverse(out)
 	return out, nil
 }
 

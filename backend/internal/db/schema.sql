@@ -88,8 +88,13 @@ CREATE TABLE IF NOT EXISTS trades (
     created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trades_market ON trades(market, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_trades_buyer  ON trades(buy_user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_trades_seller ON trades(sell_user_id, created_at DESC);
+-- Trade lists are ordered by id, so these end in id: SQLite can then walk the
+-- index backwards and stop at LIMIT instead of sorting the whole history.
+CREATE INDEX IF NOT EXISTS idx_trades_market_id ON trades(market, id);
+CREATE INDEX IF NOT EXISTS idx_trades_buyer_id  ON trades(buy_user_id, id);
+CREATE INDEX IF NOT EXISTS idx_trades_seller_id ON trades(sell_user_id, id);
+DROP INDEX IF EXISTS idx_trades_buyer;  -- superseded by the two above
+DROP INDEX IF EXISTS idx_trades_seller;
 
 CREATE TABLE IF NOT EXISTS wallet_addresses (
     user_id INTEGER NOT NULL,
