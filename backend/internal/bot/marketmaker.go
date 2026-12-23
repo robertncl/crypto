@@ -99,6 +99,7 @@ func (b *Bot) runPerpMarket(ctx context.Context, pm models.PerpMarket, mid float
 		if mid <= 0 {
 			mid = 1
 		}
+		mid = towardIndex(mid, b.perpMgr.IndexPrice(pm.Symbol).Float64())
 		old := prevIDs
 		prevIDs = b.quotePerpLadder(eng, pm, mid)
 		for _, id := range old {
@@ -118,6 +119,17 @@ func (b *Bot) runPerpMarket(ctx context.Context, pm models.PerpMarket, mid float
 			}
 		}
 	}
+}
+
+// towardIndex pulls the perp mid a quarter of the way back to the spot index, the
+// job arbitrageurs do on a real exchange. Without it the two random walks drift
+// apart, and since the mark follows spot, positions opened at perp prices would
+// start out at a loss or be liquidated.
+func towardIndex(mid, index float64) float64 {
+	if index <= 0 {
+		return mid
+	}
+	return mid + (index-mid)*0.25
 }
 
 func (b *Bot) quotePerpLadder(eng *derivatives.Engine, pm models.PerpMarket, mid float64) []string {
