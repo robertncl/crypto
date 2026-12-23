@@ -67,7 +67,7 @@ func referenceCandles(tb testing.TB, st *store.Store, market string, sec int64, 
 
 func TestCandlesMatchFullScan(t *testing.T) {
 	st := seedTrades(t, 3000)
-	for _, sec := range []int64{60, 900, 86400} {
+	for _, sec := range []int64{60, 900, 1800, 3600, 14400, 86400} {
 		for _, limit := range []int{1, 7, 100000} {
 			got, err := st.Candles("BTC-USDT", sec, limit)
 			if err != nil {

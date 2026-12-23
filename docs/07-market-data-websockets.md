@@ -86,8 +86,10 @@ for _, sec := range Intervals {            // 60, 300, 900, 3600, 14400, 86400
 }
 ```
 
-Historical candles for the chart's initial load are computed on demand from the
-same `trades` table (`store.Candles`), so live and historical agree exactly.
+Historical candles for the chart's initial load come from the `candles` table, which
+holds 1-minute and 1-hour bars. A database trigger (`db/candles.sql`) updates them in
+the same transaction as each trade, so they always agree with the trade tape, and
+`store.Candles` folds them into the interval the chart asks for.
 
 ---
 

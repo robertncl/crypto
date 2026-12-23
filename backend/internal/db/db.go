@@ -18,6 +18,31 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed candles.sql
+var candlesSQL string
+
+// createCandles adds the candles table, fills it from existing trades, and
+// installs the trigger that maintains it. It is one transaction, so an
+// interrupted upgrade starts over instead of leaving gaps in the history.
+func createCandles(conn *sql.DB) error {
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='candles')`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := tx.Exec(candlesSQL); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Open opens (creating if needed) the SQLite database at path with pragmas
 // tuned for a small concurrent server, applies the schema, and seeds reference
 // data. A single shared *sql.DB is returned; SQLite serializes writes so this
@@ -37,6 +62,9 @@ func Open(path string) (*sql.DB, error) {
 	}
 	if _, err := conn.Exec(schemaSQL); err != nil {
 		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	if err := createCandles(conn); err != nil {
+		return nil, fmt.Errorf("create candles: %w", err)
 	}
 	if err := seed(conn); err != nil {
 		return nil, fmt.Errorf("seed: %w", err)

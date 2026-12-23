@@ -526,46 +526,43 @@ func scanTrades(rows *sql.Rows) ([]models.Trade, error) {
 	return out, rows.Err()
 }
 
-// Candle aggregates trades into OHLCV buckets of intervalSec seconds, returning
-// up to limit most-recent buckets in ascending time order.
+// Candles returns up to limit most-recent OHLCV buckets of intervalSec seconds
+// (a multiple of 60) in ascending time order. It folds the stored 1-minute bars,
+// or the 1-hour bars where they fit, so the cost depends on the number of
+// buckets asked for and not on how many trades they contain.
 func (s *Store) Candles(market string, intervalSec int64, limit int) ([]models.Candle, error) {
+	out := []models.Candle{} // newest first until reversed below
 	if limit <= 0 {
-		return []models.Candle{}, nil
+		return out, nil
 	}
-	// Walk trades newest first, folding them into buckets of
-	// floor(created_at/interval)*interval, and stop as soon as `limit` buckets
-	// are complete. The cost follows the time span asked for, not the whole
-	// history of the market.
+	base := int64(60)
+	if intervalSec%3600 == 0 {
+		base = 3600
+	}
 	rows, err := s.db.Query(
-		`SELECT price,quantity,created_at FROM trades WHERE market=? ORDER BY id DESC`, market)
+		`SELECT time,open,high,low,close,volume FROM candles
+		 WHERE market=? AND interval=? ORDER BY time DESC`, market, base)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	out := []models.Candle{} // newest first until reversed below
-	index := map[int64]int{} // bucket time -> position in out
 	for rows.Next() {
-		var p, q, ts int64
-		if err := rows.Scan(&p, &q, &ts); err != nil {
+		var ts, o, h, l, c, v int64
+		if err := rows.Scan(&ts, &o, &h, &l, &c, &v); err != nil {
 			return nil, err
 		}
-		price, qty := num.FromRaw(p), num.FromRaw(q)
-		bt := (ts / intervalSec) * intervalSec
-		i, seen := index[bt]
-		if !seen {
+		bt := ts / intervalSec * intervalSec
+		if len(out) == 0 || out[len(out)-1].Time != bt {
 			if len(out) == limit {
 				break
 			}
-			i = len(out)
-			index[bt] = i
-			out = append(out, models.Candle{Time: bt, High: price, Low: price, Close: price})
+			out = append(out, models.Candle{Time: bt, High: num.FromRaw(h), Low: num.FromRaw(l), Close: num.FromRaw(c)})
 		}
-		c := &out[i]
-		c.High = num.Max(c.High, price)
-		c.Low = num.Min(c.Low, price)
-		c.Open = price // the oldest trade in the bucket is seen last
-		c.Volume = c.Volume.Add(qty)
+		b := &out[len(out)-1]
+		b.Open = num.FromRaw(o) // the bucket's oldest bar is seen last
+		b.High = num.Max(b.High, num.FromRaw(h))
+		b.Low = num.Min(b.Low, num.FromRaw(l))
+		b.Volume = b.Volume.Add(num.FromRaw(v))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
