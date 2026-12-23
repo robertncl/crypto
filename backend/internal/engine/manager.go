@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"time"
+
 	"cryptoex/internal/market"
 	"cryptoex/internal/models"
 	"cryptoex/internal/num"
@@ -46,7 +48,7 @@ func (m *Manager) rebuild(e *Engine) error {
 		o := orders[i]
 		mo := &o
 		remaining := mo.Quantity.Sub(mo.Filled)
-		if remaining.Sign() <= 0 {
+		if remaining.Sign() <= 0 && mo.Type != models.TypeMarket {
 			continue
 		}
 		var locked num.Dec
@@ -59,6 +61,18 @@ func (m *Manager) rebuild(e *Engine) error {
 			id: mo.ID, userID: mo.UserID, side: mo.Side, typ: mo.Type,
 			price: mo.Price, remaining: remaining, locked: locked,
 			createdAt: mo.CreatedAt, mo: mo,
+		}
+		if ro.isMarket() {
+			// Market orders never rest. Finding one still open means the last run
+			// stopped mid-match. It has no price, so in the book it would trade at
+			// zero; close it and release what it had not spent.
+			if mo.Side == models.Buy {
+				ro.locked = mo.Quantity.Sub(mo.QuoteFilled) // sized in quote
+			}
+			if err := e.cancelResting(ro, time.Now().Unix()); err != nil {
+				return err
+			}
+			continue
 		}
 		e.book.add(ro)
 	}

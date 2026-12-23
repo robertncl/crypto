@@ -140,13 +140,17 @@ Two properties make this the trustworthy core of the system:
 When you place a buy order, the engine reserves quote currency like this:
 
 ```go
-// move `amount` from available into locked, atomically, with an audit entry
-e.st.ApplyPostings("lock:"+orderID, now, []store.Posting{{
+// move `amount` from available into locked and save the order, in one transaction
+e.st.PlaceOrder("lock:"+o.ID, now, []store.Posting{{
     UserID: o.UserID, Asset: lockAsset,
     DeltaAvailable: lockAmt.Neg(), DeltaLocked: lockAmt,
     Reason: "order_lock", Ref: o.ID,
-}})
+}}, o)
 ```
+
+`PlaceOrder` applies the postings exactly as `ApplyPostings` does and inserts the
+order row in the same transaction, so a crash can never leave funds locked for an
+order that was not saved.
 
 If you don't have the funds, the non-negativity check fails and the order is
 rejected *before* it ever touches the book. Clean.

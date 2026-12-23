@@ -148,10 +148,6 @@ func (e *Engine) place(o *models.PerpOrder) (*models.PerpOrder, error) {
 		return nil, err
 	}
 
-	if err := e.st.InsertPerpOrder(o); err != nil {
-		return nil, err
-	}
-
 	taker := &restingOrder{
 		id: o.ID, userID: o.UserID, side: o.Side, typ: o.Type, price: o.Price,
 		remaining: o.Quantity, lockedMargin: lockMargin, leverage: o.Leverage,
@@ -171,18 +167,17 @@ func (e *Engine) place(o *models.PerpOrder) (*models.PerpOrder, error) {
 	rest := matchErr == nil && o.Type == models.TypeLimit && taker.remaining.Sign() > 0 && !e.reduceExhausted(taker)
 	if rest {
 		o.Status = statusFor(o)
-		o.UpdatedAt = time.Now().Unix()
+		// Nothing to save: the order was stored on arrival, and each fill updated
+		// the row.
 		e.book.add(taker)
-		_ = e.st.UpdatePerpOrder(o)
 	} else {
-		e.unlockLeftover(taker, time.Now().Unix())
 		if o.Filled.Sign() > 0 && matchErr == nil {
 			o.Status = models.StatusFilled
 		} else {
 			o.Status = models.StatusCanceled
 		}
 		o.UpdatedAt = time.Now().Unix()
-		_ = e.st.UpdatePerpOrder(o)
+		_ = e.closeOrder(taker, o.UpdatedAt)
 	}
 
 	e.publishOrder(o)
@@ -242,18 +237,19 @@ func (e *Engine) estimateFillPrice(o *models.PerpOrder) (num.Dec, error) {
 	return price, nil
 }
 
-// lockOrderMargin pre-locks isolated margin for an order that may open or
-// increase a position, sized at estPrice/leverage. Reduce-only orders free
-// margin instead of locking it, so they lock nothing.
+// lockOrderMargin records the order and, in the same transaction, pre-locks the
+// isolated margin it may need to open or increase a position, sized at
+// estPrice/leverage. Reduce-only orders free margin instead of locking it, so
+// they lock nothing.
 func (e *Engine) lockOrderMargin(o *models.PerpOrder, estPrice num.Dec, now int64) (num.Dec, error) {
-	if o.ReduceOnly {
-		return num.Zero, nil
+	lockMargin := num.Zero
+	if !o.ReduceOnly {
+		lockMargin = estPrice.Mul(o.Quantity).Div(num.FromInt(int64(o.Leverage)))
 	}
-	lockMargin := estPrice.Mul(o.Quantity).Div(num.FromInt(int64(o.Leverage)))
-	err := e.st.ApplyPostings("perplock:"+o.ID, now, []store.Posting{{
+	err := e.st.PlacePerpOrder("perplock:"+o.ID, now, []store.Posting{{
 		UserID: o.UserID, Asset: settle, DeltaAvailable: lockMargin.Neg(), DeltaLocked: lockMargin,
 		Reason: "perp_order_lock", Ref: o.ID,
-	}})
+	}}, o)
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientFunds) {
 			return num.Zero, store.ErrInsufficientFunds
@@ -530,29 +526,41 @@ func (e *Engine) cancel(orderID string, userID int64) error {
 	if ro.userID != userID {
 		return ErrNotOwner
 	}
-	e.cancelResting(ro, time.Now().Unix())
+	if err := e.cancelResting(ro, time.Now().Unix()); err != nil {
+		return err
+	}
 	e.publishOrder(ro.mo)
 	e.publishBalances(map[int64]bool{userID: true})
 	e.publishDepth()
 	return nil
 }
 
-func (e *Engine) cancelResting(ro *restingOrder, now int64) {
-	e.unlockLeftover(ro, now)
+// cancelResting takes an order out of the book, releases its margin and saves it
+// as canceled. The order always leaves the book, even if saving fails: matching
+// must not run into it again. The database then still holds it as a working order
+// with its margin locked, which a restart restores.
+func (e *Engine) cancelResting(ro *restingOrder, now int64) error {
 	e.book.remove(ro)
 	ro.mo.Status = models.StatusCanceled
 	ro.mo.UpdatedAt = now
-	_ = e.st.UpdatePerpOrder(ro.mo)
+	return e.closeOrder(ro, now)
 }
 
-func (e *Engine) unlockLeftover(ro *restingOrder, now int64) {
-	if ro.lockedMargin.Sign() > 0 {
-		_ = e.st.ApplyPostings("perpunlock:"+ro.id, now, []store.Posting{{
-			UserID: ro.userID, Asset: settle, DeltaAvailable: ro.lockedMargin, DeltaLocked: ro.lockedMargin.Neg(),
-			Reason: "perp_order_unlock", Ref: ro.id,
-		}})
-		ro.lockedMargin = num.Zero
+// closeOrder saves ro's final state and releases whatever margin it still has
+// locked, in one transaction. A failure is logged here because most callers have
+// no one to report it to.
+func (e *Engine) closeOrder(ro *restingOrder, now int64) error {
+	// A zero amount is skipped by the store, so no empty ledger entry is written.
+	err := e.st.ClosePerpOrder("perpunlock:"+ro.id, now, []store.Posting{{
+		UserID: ro.userID, Asset: settle, DeltaAvailable: ro.lockedMargin, DeltaLocked: ro.lockedMargin.Neg(),
+		Reason: "perp_order_unlock", Ref: ro.id,
+	}}, ro.mo)
+	if err != nil {
+		log.Printf("ERROR perp engine %s: closing order %s (%s margin still locked) not saved: %v", e.mkt.Symbol, ro.id, ro.lockedMargin, err)
+		return fmt.Errorf("close perp order: %w", err)
 	}
+	ro.lockedMargin = num.Zero
+	return nil
 }
 
 // ---------- funding & liquidation ----------

@@ -317,8 +317,47 @@ func (s *Store) CommitFill(txnID string, createdAt int64, postings []Posting, tr
 
 // ---------- Orders ----------
 
-func (s *Store) InsertOrder(o *models.Order) error {
-	_, err := s.db.Exec(
+// execer is satisfied by both *sql.DB and *sql.Tx, so a row write can run on its
+// own or as part of a larger transaction.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// withPostings applies postings and then runs write, all in one transaction.
+func (s *Store) withPostings(txnID string, createdAt int64, postings []Posting, write func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := applyPostingsTx(tx, txnID, createdAt, postings); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PlaceOrder reserves an order's funds and records the order atomically, so
+// funds are never locked for an order that does not exist.
+func (s *Store) PlaceOrder(txnID string, createdAt int64, postings []Posting, o *models.Order) error {
+	return s.withPostings(txnID, createdAt, postings, func(tx *sql.Tx) error { return insertOrder(tx, o) })
+}
+
+// CloseOrder releases an order's remaining funds and records its final status
+// atomically. Otherwise a crash in between would leave a working order whose
+// funds are already released, and the next start would put it back in the book.
+func (s *Store) CloseOrder(txnID string, createdAt int64, postings []Posting, o *models.Order) error {
+	return s.withPostings(txnID, createdAt, postings, func(tx *sql.Tx) error { return updateOrder(tx, o) })
+}
+
+func (s *Store) InsertOrder(o *models.Order) error { return insertOrder(s.db, o) }
+
+func (s *Store) UpdateOrder(o *models.Order) error { return updateOrder(s.db, o) }
+
+func insertOrder(db execer, o *models.Order) error {
+	_, err := db.Exec(
 		`INSERT INTO orders(id,user_id,market,side,type,price,quantity,filled,quote_filled,fee_paid,status,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.UserID, o.Market, o.Side, o.Type, o.Price.Raw(), o.Quantity.Raw(),
@@ -326,8 +365,8 @@ func (s *Store) InsertOrder(o *models.Order) error {
 	return err
 }
 
-func (s *Store) UpdateOrder(o *models.Order) error {
-	_, err := s.db.Exec(
+func updateOrder(db execer, o *models.Order) error {
+	_, err := db.Exec(
 		`UPDATE orders SET filled=?, quote_filled=?, fee_paid=?, status=?, updated_at=? WHERE id=?`,
 		o.Filled.Raw(), o.QuoteFilled.Raw(), o.FeePaid.Raw(), o.Status, o.UpdatedAt, o.ID)
 	return err
@@ -550,8 +589,16 @@ func (s *Store) GetOrCreateAddress(userID int64, asset, network string, gen func
 	return models.WalletAddress{Asset: asset, Address: addr, Network: network}, nil
 }
 
-func (s *Store) InsertTxn(t *models.WalletTxn) error {
-	_, err := s.db.Exec(
+// CreateWithdrawal debits the user and records the withdrawal atomically, so a
+// balance can never be debited without a transaction to show for it.
+func (s *Store) CreateWithdrawal(txnID string, createdAt int64, postings []Posting, t *models.WalletTxn) error {
+	return s.withPostings(txnID, createdAt, postings, func(tx *sql.Tx) error { return insertTxn(tx, t) })
+}
+
+func (s *Store) InsertTxn(t *models.WalletTxn) error { return insertTxn(s.db, t) }
+
+func insertTxn(db execer, t *models.WalletTxn) error {
+	_, err := db.Exec(
 		`INSERT INTO wallet_txns(id,user_id,asset,type,amount,fee,address,txid,status,confirmations,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.UserID, t.Asset, t.Type, t.Amount.Raw(), t.Fee.Raw(), t.Address, t.TxID,

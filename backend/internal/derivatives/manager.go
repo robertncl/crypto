@@ -2,6 +2,7 @@ package derivatives
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 
@@ -95,6 +96,19 @@ func (m *Manager) rebuild(e *Engine) error {
 		mo := &o
 		remaining := mo.Quantity.Sub(mo.Filled)
 		if remaining.Sign() <= 0 {
+			continue
+		}
+		if mo.Type == models.TypeMarket {
+			// Market orders never rest. Finding one still open means the last run
+			// stopped mid-match. It has no price, so in the book it would trade at
+			// zero. How much of its margin was already moved into the position is
+			// not recorded, so close it without a release and leave a trace.
+			log.Printf("ERROR perp engine %s: closing market order %s interrupted by a restart; check user %d for leftover locked margin",
+				e.mkt.Symbol, mo.ID, mo.UserID)
+			mo.Status, mo.UpdatedAt = models.StatusCanceled, time.Now().Unix()
+			if err := m.st.UpdatePerpOrder(mo); err != nil {
+				return err
+			}
 			continue
 		}
 		locked := num.Zero
