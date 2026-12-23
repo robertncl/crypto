@@ -85,6 +85,11 @@ func main() {
 	go earnSvc.Start(ctx)
 
 	walletSvc := wallet.NewService(st, hub)
+	if n, err := walletSvc.Resume(); err != nil {
+		log.Fatalf("resume wallet transactions: %v", err)
+	} else if n > 0 {
+		log.Printf("resumed %d unfinished wallet transactions", n)
+	}
 	authMgr := auth.NewManager(cfg.JWTSecret, cfg.JWTTTLHours)
 
 	if cfg.EnableBot {
