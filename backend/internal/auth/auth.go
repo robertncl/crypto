@@ -85,6 +85,14 @@ func (m *Manager) Issue(userID int64, role string) (string, error) {
 // Only HS256 (the algorithm Issue uses) is accepted, and a token without an
 // expiry is rejected rather than treated as never-expiring.
 func (m *Manager) Parse(tokenStr string) (userID int64, role string, err error) {
+	userID, role, _, err = m.ParseWithExpiry(tokenStr)
+	return userID, role, err
+}
+
+// ParseWithExpiry is Parse that also returns when the token expires. Long-lived
+// connections, which are authenticated only once, use it to end the session on
+// time.
+func (m *Manager) ParseWithExpiry(tokenStr string) (userID int64, role string, expires time.Time, err error) {
 	claims := &Claims{}
 	tok, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -93,18 +101,18 @@ func (m *Manager) Parse(tokenStr string) (userID int64, role string, err error) 
 		return m.secret, nil
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil || !tok.Valid {
-		return 0, "", ErrInvalidToken
+		return 0, "", time.Time{}, ErrInvalidToken
 	}
 	id, err := strconv.ParseInt(claims.Subject, 10, 64)
 	if err != nil {
-		return 0, "", ErrInvalidToken
+		return 0, "", time.Time{}, ErrInvalidToken
 	}
 	// Service accounts (the market-maker bot) drive the engines in-process and
 	// never hold API sessions. Refusing their tokens here — for REST and the
 	// WebSocket alike — also invalidates any bot token issued before bot login
 	// was disabled (older builds used a guessable bot password).
 	if claims.Role == models.RoleBot {
-		return 0, "", ErrInvalidToken
+		return 0, "", time.Time{}, ErrInvalidToken
 	}
-	return id, claims.Role, nil
+	return id, claims.Role, claims.ExpiresAt.Time, nil
 }

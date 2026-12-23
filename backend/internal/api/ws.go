@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"cryptoex/internal/ws"
 
@@ -15,9 +16,10 @@ import (
 // the client may still subscribe to public market-data channels.
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	var userID int64
+	var expires time.Time
 	if token := r.URL.Query().Get("token"); token != "" {
-		if id, _, err := s.auth.Parse(token); err == nil {
-			userID = id
+		if id, _, exp, err := s.auth.ParseWithExpiry(token); err == nil {
+			userID, expires = id, exp
 		}
 	}
 	upgrader := websocket.Upgrader{
@@ -29,7 +31,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ws.Serve(s.hub, conn, userID)
+	ws.Serve(s.hub, conn, userID, expires)
 }
 
 // checkWSOrigin admits same-origin browsers and the configured SPA origins.
