@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"strconv"
 	"strings"
@@ -79,11 +80,42 @@ func (s *Service) Deposit(userID int64, assetSymbol string, amount num.Dec) (*mo
 	return txn, nil
 }
 
+// Resume restarts the confirmation of every deposit and withdrawal that was in
+// progress when the server last stopped, and returns how many there were. Call
+// it once at startup, before serving requests.
+func (s *Service) Resume() (int, error) {
+	txns, err := s.st.ListUnfinishedTxns()
+	if err != nil {
+		return 0, err
+	}
+	resumed := 0
+	for _, txn := range txns {
+		a, err := s.st.GetAsset(txn.Asset)
+		if err != nil {
+			log.Printf("ERROR wallet: cannot resume %s %s: asset %s: %v", txn.Type, txn.ID, txn.Asset, err)
+			continue
+		}
+		if txn.Type == models.TxnDeposit {
+			go s.confirmDeposit(txn, a.Confirmations)
+		} else {
+			go s.broadcastWithdrawal(txn, a.Confirmations, a.Network)
+		}
+		resumed++
+	}
+	return resumed, nil
+}
+
+// nextConfirmation is the confirmation to wait for next: the first for a new
+// transaction, later for a resumed one, and never past the last.
+func nextConfirmation(txn models.WalletTxn, needed int) int {
+	return min(txn.Confirmations+1, needed)
+}
+
 func (s *Service) confirmDeposit(txn models.WalletTxn, needed int) {
 	if needed < 1 {
 		needed = 1
 	}
-	for c := 1; c <= needed; c++ {
+	for c := nextConfirmation(txn, needed); c <= needed; c++ {
 		time.Sleep(confirmInterval)
 		txn.Confirmations = c
 		txn.UpdatedAt = time.Now().Unix()
@@ -93,19 +125,15 @@ func (s *Service) confirmDeposit(txn models.WalletTxn, needed int) {
 			s.publishTxn(&txn)
 		}
 	}
-	// Final confirmation: credit the ledger, then mark completed.
-	if err := s.st.ApplyPostings("deposit:"+txn.ID, time.Now().Unix(), []store.Posting{{
-		UserID: txn.UserID, Asset: txn.Asset, DeltaAvailable: txn.Amount,
-		Reason: "deposit", Ref: txn.ID,
-	}}); err != nil {
-		txn.Status = models.TxnFailed
-		_ = s.st.UpdateTxn(&txn)
-		s.publishTxn(&txn)
+	// Final confirmation: credit the ledger and mark completed, atomically.
+	now := time.Now().Unix()
+	if err := s.st.CompleteDeposit(&txn, now); err != nil {
+		// The money did arrive, so don't write the deposit off as failed. It stays
+		// in progress and the next start tries again.
+		log.Printf("ERROR wallet: deposit %s for user %d not credited: %v", txn.ID, txn.UserID, err)
 		return
 	}
-	txn.Status = models.TxnCompleted
-	txn.UpdatedAt = time.Now().Unix()
-	_ = s.st.UpdateTxn(&txn)
+	txn.Status, txn.UpdatedAt = models.TxnCompleted, now
 	s.publishTxn(&txn)
 	s.publishBalances(txn.UserID)
 }
@@ -164,8 +192,10 @@ func (s *Service) broadcastWithdrawal(txn models.WalletTxn, needed int, network 
 	if needed < 1 {
 		needed = 1
 	}
-	txn.TxID = genTxID(network)
-	for c := 1; c <= needed; c++ {
+	if txn.TxID == "" { // a resumed withdrawal keeps the id it was broadcast with
+		txn.TxID = genTxID(network)
+	}
+	for c := nextConfirmation(txn, needed); c <= needed; c++ {
 		time.Sleep(confirmInterval)
 		txn.Confirmations = c
 		txn.UpdatedAt = time.Now().Unix()

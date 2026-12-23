@@ -63,12 +63,14 @@ Nebula simulates this whole dance (`backend/internal/wallet/wallet.go`):
        txn.Confirmations = c
        // ...publish "confirmed (1/2)" to the user's WebSocket...
    }
-   // final confirmation → credit the balance via the ledger (Chapter 3):
-   s.st.ApplyPostings("deposit:"+txn.ID, now, []store.Posting{{
-       UserID: txn.UserID, Asset: txn.Asset, DeltaAvailable: txn.Amount,
-       Reason: "deposit", Ref: txn.ID,
-   }})
+   // final confirmation → credit the balance via the ledger (Chapter 3) and
+   // mark the deposit completed, in one transaction:
+   s.st.CompleteDeposit(&txn, now)
    ```
+
+   These goroutines die with the process, so at startup `wallet.Resume()` picks up
+   every unfinished deposit and withdrawal. Crediting and completing together is
+   what makes that safe: a deposit can be retried but never paid twice.
 
    Crucially, the credit is a **ledger posting** — a deposit is money *entering*
    the internal books. The frontend shows the live `pending → confirmed (1/2) →
