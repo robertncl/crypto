@@ -99,7 +99,7 @@ func (m *Manager) rebuild(e *Engine) error {
 		}
 		locked := num.Zero
 		if !mo.ReduceOnly {
-			locked = mo.Price.Mul(remaining).Div(num.FromInt(int64(mo.Leverage)))
+			locked = orderMargin(mo.Price, remaining, mo.Leverage)
 		}
 		e.book.add(&restingOrder{
 			id: mo.ID, userID: mo.UserID, side: mo.Side, typ: mo.Type, price: mo.Price,

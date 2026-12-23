@@ -143,6 +143,7 @@ cases (`settle()` in `backend/internal/derivatives/engine.go`):
 a new position in the opposite direction with the remainder.
 
 **4. Fees** apply on every fill (taker/maker, like spot), charged from available.
+The fee is posted last, so a close can pay it from the margin it just released.
 
 This is why perps need their *own* settlement (`CommitPerp`) distinct from spot's
 `CommitFill`: a fill atomically updates **positions + margin postings + PnL +
@@ -155,8 +156,9 @@ orders + the trade record**, all in one transaction.
 Just like spot locks funds on placement, a perp order **pre-locks margin** when
 placed (so a resting order's collateral is reserved). The amount is estimated from
 the order's price and leverage; as the order fills, the locked margin is
-**re-attributed** to the position; any surplus (from price improvement, or a
-partial fill) is refunded; **reduce-only** orders lock nothing because they free
+**re-attributed** to the position; any surplus (the fill closed a position, or the
+position runs at higher leverage than the order) is refunded in the same
+transaction as the fill; **reduce-only** orders lock nothing because they free
 margin rather than consume it. The bookkeeping mirrors spot's lock/refund exactly
 — the same `available → locked` discipline, now tracking position margin.
 

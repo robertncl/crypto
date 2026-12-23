@@ -31,6 +31,24 @@ type restingOrder struct {
 
 func (o *restingOrder) isMarket() bool { return o.typ == models.TypeMarket }
 
+// orderMargin is the margin a limit order reserves for qty at its own price and
+// leverage. The book rebuild uses the same formula, so the reservation held in
+// memory always matches what a restart would reconstruct.
+func orderMargin(price, qty num.Dec, leverage int) num.Dec {
+	return price.Mul(qty).Div(num.FromInt(int64(leverage)))
+}
+
+// reserveAfter returns how much of the order's locked margin must stay reserved
+// for the quantity still unfilled once qty more has filled. Market orders never
+// rest, so they hold nothing back.
+func (o *restingOrder) reserveAfter(qty num.Dec) num.Dec {
+	if o.isMarket() {
+		return num.Zero
+	}
+	left := o.mo.Quantity.Sub(o.mo.Filled).Sub(qty)
+	return num.Min(o.lockedMargin, orderMargin(o.price, left, o.leverage))
+}
+
 // orderSnapshot captures the fill state settle() mutates before a commit.
 type orderSnapshot struct {
 	lockedMargin num.Dec
