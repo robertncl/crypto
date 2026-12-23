@@ -33,6 +33,10 @@ var seedPrices = map[string]float64{
 	"BTC-PERP": 95000, "ETH-PERP": 3500, "SOL-PERP": 180,
 }
 
+// Bot quotes and crosses every market from its own goroutine. They share this
+// struct, so it is read-only after Start, and random numbers come from the
+// math/rand top-level functions: those are safe for concurrent use, unlike a
+// *rand.Rand, whose state corrupts (and can panic) when shared.
 type Bot struct {
 	st          *store.Store
 	mgr         *engine.Manager
@@ -41,12 +45,10 @@ type Bot struct {
 	perpMarkets []models.PerpMarket
 	makerID     int64
 	takerID     int64
-	rng         *rand.Rand
 }
 
 func New(st *store.Store, mgr *engine.Manager, markets []models.Market, perpMgr *derivatives.Manager, perpMarkets []models.PerpMarket) *Bot {
-	return &Bot{st: st, mgr: mgr, markets: markets, perpMgr: perpMgr, perpMarkets: perpMarkets,
-		rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	return &Bot{st: st, mgr: mgr, markets: markets, perpMgr: perpMgr, perpMarkets: perpMarkets}
 }
 
 // Start provisions the bot accounts and launches a maker + taker loop per market.
@@ -95,7 +97,7 @@ func (b *Bot) runPerpMarket(ctx context.Context, pm models.PerpMarket, mid float
 
 	var prevIDs []string
 	refresh := func() {
-		mid *= 1 + b.rng.NormFloat64()*vol
+		mid *= 1 + rand.NormFloat64()*vol
 		if mid <= 0 {
 			mid = 1
 		}
@@ -113,7 +115,7 @@ func (b *Bot) runPerpMarket(ctx context.Context, pm models.PerpMarket, mid float
 		case <-makerTick.C:
 			refresh()
 		case <-takerTick.C:
-			if b.rng.Float64() < 0.6 {
+			if rand.Float64() < 0.6 {
 				b.crossPerp(eng, pm, mid)
 			}
 		}
@@ -125,7 +127,7 @@ func (b *Bot) quotePerpLadder(eng *derivatives.Engine, pm models.PerpMarket, mid
 	var ids []string
 	for i := 1; i <= levels; i++ {
 		spread := 0.0007 * float64(i)
-		notional := 1500 + b.rng.Float64()*4000
+		notional := 1500 + rand.Float64()*4000
 		bidPrice := roundTo(mid*(1-spread), pm.PriceTick)
 		askPrice := roundTo(mid*(1+spread), pm.PriceTick)
 		if id := b.placePerpLimit(eng, pm, models.Buy, bidPrice, roundTo(notional/bidPrice, pm.QtyStep)); id != "" {
@@ -154,13 +156,13 @@ func (b *Bot) placePerpLimit(eng *derivatives.Engine, pm models.PerpMarket, side
 }
 
 func (b *Bot) crossPerp(eng *derivatives.Engine, pm models.PerpMarket, mid float64) {
-	notional := 200 + b.rng.Float64()*1500
+	notional := 200 + rand.Float64()*1500
 	qty := num.MustParse(ftoa(roundTo(notional/mid, pm.QtyStep)))
 	if qty.Sign() <= 0 {
 		return
 	}
 	side := models.Buy
-	if b.rng.Float64() < 0.5 {
+	if rand.Float64() < 0.5 {
 		side = models.Sell
 	}
 	_, _ = eng.Place(&models.PerpOrder{
@@ -227,7 +229,7 @@ func (b *Bot) runMarket(ctx context.Context, m models.Market, mid float64) {
 	var prevIDs []string
 	refresh := func() {
 		// Drift the mid price.
-		mid *= 1 + b.rng.NormFloat64()*vol
+		mid *= 1 + rand.NormFloat64()*vol
 		if mid <= 0 {
 			mid = 1
 		}
@@ -247,7 +249,7 @@ func (b *Bot) runMarket(ctx context.Context, m models.Market, mid float64) {
 		case <-makerTick.C:
 			refresh()
 		case <-takerTick.C:
-			if b.rng.Float64() < 0.65 {
+			if rand.Float64() < 0.65 {
 				b.cross(eng, m, mid)
 			}
 		}
@@ -262,7 +264,7 @@ func (b *Bot) quoteLadder(eng *engine.Engine, m models.Market, mid float64) []st
 	for i := 1; i <= levels; i++ {
 		spread := 0.0006 * float64(i) // widening steps
 		// Target each level around a random quote notional for realistic sizes.
-		notional := 800 + b.rng.Float64()*2500
+		notional := 800 + rand.Float64()*2500
 
 		bidPrice := roundTo(mid*(1-spread), m.PriceTick)
 		askPrice := roundTo(mid*(1+spread), m.PriceTick)
@@ -295,8 +297,8 @@ func (b *Bot) placeLimit(eng *engine.Engine, m models.Market, side models.Side, 
 
 // cross sends a small market order from the taker account to hit the book.
 func (b *Bot) cross(eng *engine.Engine, m models.Market, mid float64) {
-	notional := 60 + b.rng.Float64()*700
-	if b.rng.Float64() < 0.5 {
+	notional := 60 + rand.Float64()*700
+	if rand.Float64() < 0.5 {
 		// market buy with a quote budget
 		budget := roundTo(notional, m.QtyStep)
 		q := num.MustParse(ftoa(budget))

@@ -61,7 +61,7 @@ Each market keeps a `mid` price that drifts a little every tick — a **random
 walk**, the standard toy model of price movement:
 
 ```go
-mid *= 1 + b.rng.NormFloat64()*vol   // nudge by a small random %
+mid *= 1 + rand.NormFloat64()*vol   // nudge by a small random %
 ```
 
 This is one of the rare, sanctioned uses of `float64` (Chapter 2): it's choosing a
