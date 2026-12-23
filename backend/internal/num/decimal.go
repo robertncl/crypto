@@ -6,10 +6,9 @@ package num
 
 import (
 	"errors"
-	"fmt"
 	"math"
-	"math/big"
 	"math/bits"
+	"strconv"
 	"strings"
 )
 
@@ -22,13 +21,10 @@ const Scale int64 = 100_000_000
 
 // maxDecimalLen bounds the length of a parseable decimal string. The largest
 // in-range value (int64 max, ~9.2e18, scaled) needs ~19 integer + 8 fractional
-// digits; 40 is generous. Rejecting longer inputs prevents a malicious caller
-// from forcing huge big.Int allocations/CPU via a million-digit number.
+// digits; 40 is generous, and longer input is rejected without being scanned.
 const maxDecimalLen = 40
 
 var (
-	bigScale = big.NewInt(Scale)
-
 	// ErrParse is returned when a string cannot be parsed into a Dec.
 	ErrParse = errors.New("num: invalid decimal")
 	// ErrDivZero is returned on division by zero.
@@ -231,82 +227,80 @@ func (d Dec) Float64() float64 { return float64(d.i) / float64(Scale) }
 // String renders the decimal with up to Decimals fractional digits and trailing
 // zeros trimmed.
 func (d Dec) String() string {
-	neg := d.i < 0
-	v := d.i
-	if neg {
-		v = -v
-	}
-	intPart := v / Scale
-	frac := v % Scale
-	var b strings.Builder
-	if neg {
-		b.WriteByte('-')
-	}
-	fmt.Fprintf(&b, "%d", intPart)
-	if frac != 0 {
-		// zero-pad fractional part to Decimals digits, then trim trailing zeros
-		fs := fmt.Sprintf("%0*d", Decimals, frac)
-		fs = strings.TrimRight(fs, "0")
-		b.WriteByte('.')
-		b.WriteString(fs)
-	}
-	return b.String()
+	var buf [24]byte
+	return string(d.append(buf[:0]))
 }
 
-// Parse converts a decimal string (e.g. "123.45") into a Dec. Excess fractional
-// digits beyond Decimals are truncated.
+// append writes d's decimal form to b. Every price and size in an API response
+// or WebSocket frame passes through here, so it avoids fmt.
+func (d Dec) append(b []byte) []byte {
+	if d.i < 0 {
+		b = append(b, '-')
+	}
+	v := uabs(d.i)
+	b = strconv.AppendUint(b, v/uint64(Scale), 10)
+	frac := v % uint64(Scale)
+	if frac == 0 {
+		return b
+	}
+	b = append(b, '.')
+	for div := uint64(Scale) / 10; frac > 0; div /= 10 {
+		b = append(b, byte('0'+frac/div))
+		frac %= div
+	}
+	return b
+}
+
+// Parse converts a plain decimal string (e.g. "123.45") into a Dec: an optional
+// sign, then digits with at most one point. Excess fractional digits beyond
+// Decimals are truncated. Every character is checked, so malformed input such as
+// "--5", "1.-5" or "1.23456789xyz" is an error rather than a surprising number.
 func Parse(s string) (Dec, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > maxDecimalLen {
 		return Zero, ErrParse
 	}
-	neg := false
-	switch s[0] {
-	case '-':
-		neg = true
-		s = s[1:]
-	case '+':
+	neg := s[0] == '-'
+	if neg || s[0] == '+' {
 		s = s[1:]
 	}
-	if s == "" {
-		return Zero, ErrParse
-	}
-	intStr, fracStr := s, ""
-	if dot := strings.IndexByte(s, '.'); dot >= 0 {
-		intStr = s[:dot]
-		fracStr = s[dot+1:]
-	}
-	if intStr == "" {
-		intStr = "0"
-	}
-	// Build the scaled integer using big.Int to tolerate large inputs, then
-	// range-check against int64.
-	whole := new(big.Int)
-	if _, ok := whole.SetString(intStr, 10); !ok {
-		return Zero, ErrParse
-	}
-	whole.Mul(whole, bigScale)
-
-	if fracStr != "" {
-		if len(fracStr) > Decimals {
-			fracStr = fracStr[:Decimals] // truncate excess precision
+	var mag uint64 // |value| * 10^frac
+	digits, frac, point := 0, 0, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' && !point {
+			point = true
+			continue
 		}
-		// right-pad to Decimals digits
-		padded := fracStr + strings.Repeat("0", Decimals-len(fracStr))
-		fracVal := new(big.Int)
-		if _, ok := fracVal.SetString(padded, 10); !ok {
+		if c < '0' || c > '9' {
 			return Zero, ErrParse
 		}
-		whole.Add(whole, fracVal)
+		digits++
+		if point {
+			if frac == Decimals {
+				continue // validated, but beyond our precision
+			}
+			frac++
+		}
+		if mag > (math.MaxInt64-uint64(c-'0'))/10 {
+			return Zero, ErrParse
+		}
+		mag = mag*10 + uint64(c-'0')
 	}
-	if !whole.IsInt64() {
+	if digits == 0 {
 		return Zero, ErrParse
 	}
-	out := whole.Int64()
-	if neg {
-		out = -out
+	for ; frac < Decimals; frac++ {
+		if mag > math.MaxInt64/10 {
+			return Zero, ErrParse
+		}
+		mag *= 10
 	}
-	return Dec{i: out}, nil
+	v, ok := signed(mag, neg)
+	if !ok {
+		return Zero, ErrParse
+	}
+	return Dec{i: v}, nil
 }
 
 // MustParse is Parse but panics on error; intended for trusted literals such as
@@ -322,7 +316,8 @@ func MustParse(s string) Dec {
 // MarshalJSON encodes the decimal as a JSON string to preserve full precision
 // across the wire (JSON numbers are float64 and would lose precision).
 func (d Dec) MarshalJSON() ([]byte, error) {
-	return []byte(`"` + d.String() + `"`), nil
+	b := append(make([]byte, 0, 26), '"')
+	return append(d.append(b), '"'), nil
 }
 
 // UnmarshalJSON accepts either a JSON string or a bare number.
