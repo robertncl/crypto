@@ -306,7 +306,20 @@ func (e *Engine) match(taker *restingOrder, now int64, affected map[int64]bool) 
 			affected[maker.userID] = true
 			continue
 		}
+		// place() checks reduce-only when an order arrives, but the position can
+		// shrink, close or flip while the order rests. Drop a maker that has
+		// nothing left to reduce, and cap one that has less than its size.
+		makerPos := e.getPos(maker.userID)
+		if maker.reduceOnly && reduceOnlyBlocked(maker.side, makerPos) {
+			e.cancelResting(maker, now)
+			e.publishOrder(maker.mo)
+			affected[maker.userID] = true
+			continue
+		}
 		matchQty := num.Min(maker.remaining, taker.remaining)
+		if maker.reduceOnly {
+			matchQty = num.Min(matchQty, makerPos.Size)
+		}
 		if taker.reduceOnly {
 			matchQty = num.Min(matchQty, reduceCap)
 		}
