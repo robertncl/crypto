@@ -32,6 +32,7 @@ type Manager struct {
 	mu          sync.RWMutex
 	funding     map[string]models.FundingInfo
 	nextFunding int64
+	marks       map[string]*markTracker
 }
 
 func NewManager(st *store.Store, md *market.Service, hub *ws.Hub, fundingSec int64) *Manager {
@@ -42,6 +43,7 @@ func NewManager(st *store.Store, md *market.Service, hub *ws.Hub, fundingSec int
 		engines: map[string]*Engine{}, st: st, md: md, hub: hub,
 		fundingEach: time.Duration(fundingSec) * time.Second,
 		funding:     map[string]models.FundingInfo{},
+		marks:       map[string]*markTracker{},
 	}
 }
 
@@ -52,7 +54,7 @@ func (m *Manager) Init(markets []models.PerpMarket) error {
 	m.seedInsurance()
 	for _, mk := range markets {
 		m.md.Register(mk.Symbol)
-		e := newEngine(mk, m.st, m.md, m.hub)
+		e := newEngine(mk, m.st, m.md, m.hub, func() num.Dec { return m.MarkPrice(mk.Symbol) })
 		if err := m.rebuild(e); err != nil {
 			return err
 		}
@@ -131,24 +133,64 @@ func (m *Manager) Get(symbol string) (*Engine, bool) {
 
 func (m *Manager) Markets() []models.PerpMarket { return m.markets }
 
-// MarkPrice returns the current mark (last perp trade price).
+// MarkPrice returns the current mark, the smoothed index-based price that PnL,
+// funding and liquidations use (see markTracker). Until the first sample it is
+// the market's current price.
 func (m *Manager) MarkPrice(symbol string) num.Dec {
-	if t, ok := m.md.GetTicker(symbol); ok {
-		return t.Last
+	m.mu.RLock()
+	mark := num.Zero
+	if t := m.marks[symbol]; t != nil {
+		mark = t.mark()
 	}
-	return num.Zero
+	m.mu.RUnlock()
+	if mark.IsZero() {
+		return m.quote(symbol)
+	}
+	return mark
 }
 
-// IndexPrice returns the spot index price for a perp market.
+// IndexPrice returns the smoothed spot price for a perp market.
 func (m *Manager) IndexPrice(symbol string) num.Dec {
 	e, ok := m.engines[symbol]
 	if !ok {
 		return num.Zero
 	}
-	if t, ok := m.md.GetTicker(e.mkt.IndexSymbol); ok {
+	m.mu.RLock()
+	index := num.Zero
+	if t := m.marks[symbol]; t != nil {
+		index = t.indexPrice()
+	}
+	m.mu.RUnlock()
+	if index.IsZero() {
+		return m.quote(e.mkt.IndexSymbol)
+	}
+	return index
+}
+
+// quote is a market's price right now: the median of best bid, best ask and last
+// trade, so one outlying print or a pulled quote does not set it. It is zero for
+// a market that has never traded, and the last trade if a side is empty.
+func (m *Manager) quote(symbol string) num.Dec {
+	t, ok := m.md.GetTicker(symbol)
+	if !ok || t.Last.Sign() <= 0 || t.BestBid.Sign() <= 0 || t.BestAsk.Sign() <= 0 {
 		return t.Last
 	}
-	return num.Zero
+	return median([]num.Dec{t.BestBid, t.BestAsk, t.Last})
+}
+
+// sampleMark adds the current prices to e's mark window and reports whether the
+// mark has enough history to liquidate on.
+func (m *Manager) sampleMark(e *Engine) (ready bool) {
+	index, perp := m.quote(e.mkt.IndexSymbol), m.quote(e.mkt.Symbol)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.marks[e.mkt.Symbol]
+	if t == nil {
+		t = &markTracker{}
+		m.marks[e.mkt.Symbol] = t
+	}
+	t.sample(index, perp)
+	return t.ready()
 }
 
 // Funding returns the latest funding info for a market.
@@ -173,7 +215,9 @@ func (m *Manager) Start(ctx context.Context) {
 			m.runFunding()
 		case <-liqTick.C:
 			for _, e := range m.engines {
-				e.CheckLiquidations(m.MarkPrice(e.mkt.Symbol))
+				if m.sampleMark(e) {
+					e.CheckLiquidations(m.MarkPrice(e.mkt.Symbol))
+				}
 			}
 		}
 	}

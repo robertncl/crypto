@@ -53,16 +53,23 @@ pushes the price there with one order before it snaps back. If liquidations keye
 off that noisy print, you'd be wiped unfairly. The *purpose* of a separate mark
 price is to prevent exactly this.
 
-**What Nebula's MVP actually does:** to keep things legible, `MarkPrice()` uses the
-perp's **own last trade price** as the mark, and the **spot index** (the matching
-spot pair's last price) drives funding. So in our version mark ≈ last — we get the
-*shape* of three prices and a funding tether without the smoothing math.
+**What Nebula does** (`derivatives/mark.go`): every two seconds it samples both
+markets, taking the median of best bid, best ask and last trade. Over the last 15
+samples (30 seconds):
 
-> **In the real world**, the mark price is typically the **index** price (a
-> *median across several spot exchanges* to resist manipulation) plus a decaying
-> funding basis — explicitly **not** the perp's last trade. Swapping our simple
-> mark for an index-based one is a great exercise (see Chapter 13) and would make
-> liquidations robust to a thin or manipulated perp book.
+```
+mark = median(spot) + median(perp − spot)     ← second term capped at ±0.25% of spot
+```
+
+A spike must be held for about 15 seconds before it counts at all, and pushing only
+the perp book can never move the mark more than 0.25% from spot. The price of that
+safety is lag: a genuine crash also takes about 15 seconds to reach the mark. After a
+restart, liquidations wait until half the window is filled.
+
+> **In the real world**, the index is a *median across several spot exchanges*.
+> Nebula has only its own spot market, so someone willing to hold *that* market away
+> from fair value for 15+ seconds can still move the mark. An external price feed is
+> what closes that gap.
 
 ---
 
@@ -128,7 +135,9 @@ manager checks every open position against the mark price every couple of second
 // derivatives/manager.go — the liquidation sweep
 case <-liqTick.C:
     for _, e := range m.engines {
-        e.CheckLiquidations(m.MarkPrice(e.mkt.Symbol))
+        if m.sampleMark(e) { // false until there is enough price history
+            e.CheckLiquidations(m.MarkPrice(e.mkt.Symbol))
+        }
     }
 ```
 

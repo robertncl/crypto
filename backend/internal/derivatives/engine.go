@@ -44,10 +44,13 @@ type Engine struct {
 	md        *market.Service
 	hub       *ws.Hub
 	cmds      chan func()
+	// markPrice returns the current mark; the manager supplies it.
+	markPrice func() num.Dec
 }
 
-func newEngine(mkt models.PerpMarket, st *store.Store, md *market.Service, hub *ws.Hub) *Engine {
+func newEngine(mkt models.PerpMarket, st *store.Store, md *market.Service, hub *ws.Hub, markPrice func() num.Dec) *Engine {
 	return &Engine{
+		markPrice: markPrice,
 		mkt:       mkt,
 		book:      newBook(),
 		positions: map[int64]*models.Position{},
@@ -793,13 +796,6 @@ func (e *Engine) publishDepth() {
 		e.hub.Publish(topic, e.book.snapshot(e.mkt.Symbol, depthLevels))
 	}
 	e.md.SetBook(e.mkt.Symbol, e.book.bestBid(), e.book.bestAsk())
-}
-
-func (e *Engine) markPrice() num.Dec {
-	if t, ok := e.md.GetTicker(e.mkt.Symbol); ok && t.Last.Sign() > 0 {
-		return t.Last
-	}
-	return num.Zero
 }
 
 // enrich fills the computed (non-persisted) fields of a position for API/WS use.
