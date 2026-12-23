@@ -37,6 +37,9 @@ type Client struct {
 	conn   *websocket.Conn
 	send   chan []byte
 	userID int64 // 0 if unauthenticated
+	// expires is when the token that opened the connection stops being valid
+	// (zero for anonymous connections, which never expire).
+	expires time.Time
 }
 
 // clientMsg is an inbound control message.
@@ -46,8 +49,11 @@ type clientMsg struct {
 }
 
 // Serve registers a new client and runs its read/write pumps until disconnect.
-func Serve(hub *Hub, conn *websocket.Conn, userID int64) {
-	c := &Client{hub: hub, conn: conn, send: make(chan []byte, sendBuffer), userID: userID}
+// An authenticated connection is closed at expires: the token is only checked
+// during the handshake, so otherwise an open socket would keep receiving the
+// user's private streams long after the REST API stopped accepting the token.
+func Serve(hub *Hub, conn *websocket.Conn, userID int64, expires time.Time) {
+	c := &Client{hub: hub, conn: conn, send: make(chan []byte, sendBuffer), userID: userID, expires: expires}
 	go c.writePump()
 	c.readPump()
 }
@@ -123,8 +129,19 @@ func (c *Client) writePump() {
 		ticker.Stop()
 		_ = c.conn.Close()
 	}()
+	var expired <-chan time.Time // nil (never fires) for anonymous connections
+	if !c.expires.IsZero() {
+		t := time.NewTimer(time.Until(c.expires))
+		defer t.Stop()
+		expired = t.C
+	}
 	for {
 		select {
+		case <-expired:
+			_ = c.conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session expired"),
+				time.Now().Add(writeWait))
+			return
 		case msg, ok := <-c.send:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if !ok {
