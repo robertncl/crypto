@@ -93,6 +93,18 @@ func (s *Server) issue(w http.ResponseWriter, user *models.User) {
 	writeJSON(w, http.StatusOK, authResponse{Token: token, User: user})
 }
 
+// handleLogout ends the caller's session: the token stops working and any
+// WebSocket opened with it is closed. The user's other sessions are unaffected.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	token := auth.BearerToken(r)
+	if err := s.auth.Revoke(token); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not log out")
+		return
+	}
+	s.hub.CloseSession(auth.SessionKey(token))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	user, err := s.st.GetUserByID(auth.UserID(r.Context()))
 	if err != nil {

@@ -109,6 +109,7 @@ func (s *Server) routes() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.auth.Middleware)
 			r.Get("/me", s.handleMe)
+			r.Post("/auth/logout", s.handleLogout)
 			r.Post("/kyc/verify", s.handleKYCVerify)
 			r.Get("/account/balances", s.handleBalances)
 			r.Post("/orders", s.handlePlaceOrder)

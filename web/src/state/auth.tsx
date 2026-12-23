@@ -64,7 +64,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const r = await api.register(email, password);
         applyToken(r.token, r.user);
       },
-      logout: () => applyToken(null, null),
+      logout: () => {
+        // Revoke the token on the server too. The request reads the token before
+        // it is cleared below, and signing out locally never waits for it.
+        api.logout().catch(() => {});
+        applyToken(null, null);
+      },
       refresh: async () => {
         const u = await api.me();
         setUser(u);

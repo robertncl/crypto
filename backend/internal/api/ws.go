@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	"cryptoex/internal/auth"
 	"cryptoex/internal/ws"
 
 	"github.com/gorilla/websocket"
@@ -15,11 +15,10 @@ import (
 // query param scopes the connection to a user for private channels; without one
 // the client may still subscribe to public market-data channels.
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	var userID int64
-	var expires time.Time
+	var session ws.Session
 	if token := r.URL.Query().Get("token"); token != "" {
 		if id, _, exp, err := s.auth.ParseWithExpiry(token); err == nil {
-			userID, expires = id, exp
+			session = ws.Session{UserID: id, Key: auth.SessionKey(token), Expires: exp, Revoked: s.auth.Revoked}
 		}
 	}
 	upgrader := websocket.Upgrader{
@@ -31,7 +30,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ws.Serve(s.hub, conn, userID, expires)
+	ws.Serve(s.hub, conn, session)
 }
 
 // checkWSOrigin admits same-origin browsers and the configured SPA origins.
