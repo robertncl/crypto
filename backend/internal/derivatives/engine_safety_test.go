@@ -39,9 +39,9 @@ func TestPerpFailedFillRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Drain the maker's balance behind the engine's back so the maker's fee
-	// debit goes negative and the fill's commit fails.
-	if _, err := st.DB().Exec(`UPDATE balances SET available=0, locked=0 WHERE user_id=? AND asset='USDT'`, maker); err != nil {
+	// Make the database refuse the trade row, so the fill's commit fails for a
+	// reason that is neither side's fault.
+	if _, err := st.DB().Exec(`CREATE TRIGGER fail_trades BEFORE INSERT ON trades BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.Place(&models.PerpOrder{UserID: taker, Side: models.Buy, Type: models.TypeLimit,

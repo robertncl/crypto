@@ -328,6 +328,17 @@ func (e *Engine) match(taker *restingOrder, now int64, affected map[int64]bool) 
 			return nil
 		}
 		if err := e.executeFill(taker, maker, matchQty, lvl.price, now, affected); err != nil {
+			// A resting order reserves its margin but not its fee (or a margin
+			// top-up), so its owner may be unable to settle. That is the maker's
+			// problem: drop their order and keep matching. Failing the taker
+			// would let one unfunded order at the top of the book block it.
+			var short *store.InsufficientFundsError
+			if errors.As(err, &short) && short.UserID == maker.userID {
+				e.cancelResting(maker, now)
+				e.publishOrder(maker.mo)
+				affected[maker.userID] = true
+				continue
+			}
 			return err
 		}
 		if maker.remaining.Sign() <= 0 {
