@@ -141,17 +141,15 @@ func (s *Service) Withdraw(userID int64, assetSymbol, address string, amount num
 		Amount: amount, Fee: a.WithdrawFee, Address: address, TxID: "",
 		Status: models.TxnPending, Confirmations: 0, CreatedAt: now, UpdatedAt: now,
 	}
-	// Atomically debit available (amount + fee) and credit the exchange the fee.
-	if err := s.st.ApplyPostings("withdraw:"+txn.ID, now, []store.Posting{
+	// Atomically debit available (amount + fee), credit the exchange the fee, and
+	// record the withdrawal.
+	if err := s.st.CreateWithdrawal("withdraw:"+txn.ID, now, []store.Posting{
 		{UserID: userID, Asset: a.Symbol, DeltaAvailable: total.Neg(), Reason: "withdraw", Ref: txn.ID},
 		{UserID: store.ExchangeUserID, Asset: a.Symbol, DeltaAvailable: a.WithdrawFee, Reason: "withdraw_fee", Ref: txn.ID},
-	}); err != nil {
+	}, txn); err != nil {
 		if errors.Is(err, store.ErrInsufficientFunds) {
 			return nil, store.ErrInsufficientFunds
 		}
-		return nil, err
-	}
-	if err := s.st.InsertTxn(txn); err != nil {
 		return nil, err
 	}
 	s.publishTxn(txn)

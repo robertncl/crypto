@@ -14,7 +14,7 @@ import (
 )
 
 // setup spins up a real (temp-file) store + engine manager for BTC-USDT.
-func setup(t *testing.T) (*store.Store, *engine.Manager) {
+func setup(t testing.TB) (*store.Store, *engine.Manager) {
 	t.Helper()
 	conn, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

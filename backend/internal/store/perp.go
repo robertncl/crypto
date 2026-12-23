@@ -147,8 +147,24 @@ func scanPerpOrders(rows *sql.Rows) ([]models.PerpOrder, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) InsertPerpOrder(o *models.PerpOrder) error {
-	_, err := s.db.Exec(
+// PlacePerpOrder reserves an order's margin (postings may be empty for
+// reduce-only orders) and records the order atomically.
+func (s *Store) PlacePerpOrder(txnID string, createdAt int64, postings []Posting, o *models.PerpOrder) error {
+	return s.withPostings(txnID, createdAt, postings, func(tx *sql.Tx) error { return insertPerpOrder(tx, o) })
+}
+
+// ClosePerpOrder releases an order's remaining margin and records its final
+// status atomically.
+func (s *Store) ClosePerpOrder(txnID string, createdAt int64, postings []Posting, o *models.PerpOrder) error {
+	return s.withPostings(txnID, createdAt, postings, func(tx *sql.Tx) error { return updatePerpOrder(tx, o) })
+}
+
+func (s *Store) InsertPerpOrder(o *models.PerpOrder) error { return insertPerpOrder(s.db, o) }
+
+func (s *Store) UpdatePerpOrder(o *models.PerpOrder) error { return updatePerpOrder(s.db, o) }
+
+func insertPerpOrder(db execer, o *models.PerpOrder) error {
+	_, err := db.Exec(
 		`INSERT INTO perp_orders(id,user_id,market,side,type,price,quantity,filled,avg_price,leverage,reduce_only,status,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.UserID, o.Market, o.Side, o.Type, o.Price.Raw(), o.Quantity.Raw(), o.Filled.Raw(),
@@ -156,8 +172,8 @@ func (s *Store) InsertPerpOrder(o *models.PerpOrder) error {
 	return err
 }
 
-func (s *Store) UpdatePerpOrder(o *models.PerpOrder) error {
-	_, err := s.db.Exec(
+func updatePerpOrder(db execer, o *models.PerpOrder) error {
+	_, err := db.Exec(
 		`UPDATE perp_orders SET filled=?, avg_price=?, status=?, updated_at=? WHERE id=?`,
 		o.Filled.Raw(), o.AvgPrice.Raw(), o.Status, o.UpdatedAt, o.ID)
 	return err

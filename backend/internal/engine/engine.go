@@ -99,20 +99,16 @@ func (e *Engine) place(o *models.Order) (*models.Order, error) {
 		return nil, err
 	}
 
-	// Reserve funds (available -> locked). Fails fast on insufficient balance.
-	lockTxn := "lock:" + o.ID
-	if err := e.st.ApplyPostings(lockTxn, now, []store.Posting{{
+	// Reserve funds (available -> locked) and record the order in one
+	// transaction. Fails fast on insufficient balance.
+	if err := e.st.PlaceOrder("lock:"+o.ID, now, []store.Posting{{
 		UserID: o.UserID, Asset: lockAsset,
 		DeltaAvailable: lockAmt.Neg(), DeltaLocked: lockAmt,
 		Reason: "order_lock", Ref: o.ID,
-	}}); err != nil {
+	}}, o); err != nil {
 		if errors.Is(err, store.ErrInsufficientFunds) {
 			return nil, store.ErrInsufficientFunds
 		}
-		return nil, err
-	}
-
-	if err := e.st.InsertOrder(o); err != nil {
 		return nil, err
 	}
 
@@ -144,26 +140,17 @@ func (e *Engine) place(o *models.Order) (*models.Order, error) {
 		} else {
 			o.Status = models.StatusOpen
 		}
-		o.UpdatedAt = time.Now().Unix()
+		// Nothing to save: PlaceOrder stored it, and each fill updated the row.
 		e.book.add(taker)
-		_ = e.st.UpdateOrder(o)
 	} else {
-		// Unlock any leftover reserved funds (market remainder / price improvement).
-		if taker.locked.Sign() > 0 {
-			_ = e.st.ApplyPostings("unlock:"+o.ID, time.Now().Unix(), []store.Posting{{
-				UserID: o.UserID, Asset: lockAsset,
-				DeltaAvailable: taker.locked, DeltaLocked: taker.locked.Neg(),
-				Reason: "order_unlock", Ref: o.ID,
-			}})
-			taker.locked = num.Zero
-		}
 		if o.Filled.Sign() > 0 && matchErr == nil {
 			o.Status = models.StatusFilled
 		} else {
 			o.Status = models.StatusCanceled
 		}
 		o.UpdatedAt = time.Now().Unix()
-		_ = e.st.UpdateOrder(o)
+		// Unlock any leftover reserved funds (market remainder / price improvement).
+		_ = e.closeOrder(taker, "unlock:"+o.ID, "order_unlock", o.UpdatedAt)
 	}
 
 	e.publishOrder(o)
@@ -362,8 +349,9 @@ func (e *Engine) cancel(orderID string, userID int64) error {
 	if ro.userID != userID {
 		return ErrNotOwner
 	}
-	now := time.Now().Unix()
-	e.cancelResting(ro, now)
+	if err := e.cancelResting(ro, time.Now().Unix()); err != nil {
+		return err
+	}
 	e.publishOrder(ro.mo)
 	e.publishBalances(map[int64]bool{userID: true})
 	e.publishDepth()
@@ -371,24 +359,36 @@ func (e *Engine) cancel(orderID string, userID int64) error {
 }
 
 // cancelResting removes a resting order from the book, releases its locked
-// funds, marks it canceled, and persists.
-func (e *Engine) cancelResting(ro *restingOrder, now int64) {
+// funds, marks it canceled, and persists. The order always leaves the book, even
+// if saving fails: matching must not run into it again. The database then still
+// holds it as a working order with its funds locked, which a restart restores.
+func (e *Engine) cancelResting(ro *restingOrder, now int64) error {
+	e.book.remove(ro)
+	ro.mo.Status = models.StatusCanceled
+	ro.mo.UpdatedAt = now
+	return e.closeOrder(ro, "cancel:"+ro.id, "order_cancel", now)
+}
+
+// closeOrder saves ro's final state and releases whatever it still has locked,
+// in one transaction. A failure is logged here because most callers have no one
+// to report it to.
+func (e *Engine) closeOrder(ro *restingOrder, txnID, reason string, now int64) error {
 	lockAsset := e.mkt.Quote
 	if ro.side == models.Sell {
 		lockAsset = e.mkt.Base
 	}
-	if ro.locked.Sign() > 0 {
-		_ = e.st.ApplyPostings("cancel:"+ro.id, now, []store.Posting{{
-			UserID: ro.userID, Asset: lockAsset,
-			DeltaAvailable: ro.locked, DeltaLocked: ro.locked.Neg(),
-			Reason: "order_cancel", Ref: ro.id,
-		}})
-		ro.locked = num.Zero
+	// A zero amount is skipped by the store, so no empty ledger entry is written.
+	err := e.st.CloseOrder(txnID, now, []store.Posting{{
+		UserID: ro.userID, Asset: lockAsset,
+		DeltaAvailable: ro.locked, DeltaLocked: ro.locked.Neg(),
+		Reason: reason, Ref: ro.id,
+	}}, ro.mo)
+	if err != nil {
+		log.Printf("ERROR engine %s: closing order %s (%s still locked) not saved: %v", e.mkt.Symbol, ro.id, ro.locked, err)
+		return fmt.Errorf("close order: %w", err)
 	}
-	e.book.remove(ro)
-	ro.mo.Status = models.StatusCanceled
-	ro.mo.UpdatedAt = now
-	_ = e.st.UpdateOrder(ro.mo)
+	ro.locked = num.Zero
+	return nil
 }
 
 // ---------- validation ----------
